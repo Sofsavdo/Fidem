@@ -4,6 +4,7 @@ os.environ.update(
     MONGO_URL="mongodb://localhost:27017", DB_NAME="qa", JWT_SECRET="qa-secret-qa-secret-qa-secret-qa-1",
     ENVIRONMENT="development", ADMIN_PASSWORD="AdminQa#2026", CORS_ORIGINS="*",
     FREE_WEEKLY_INITIATIONS="0", DAILY_STREAK_ENABLED="0",
+    TELEGRAM_BOT_TOKEN="123456:QA-FAKE-BOT-TOKEN-FOR-INITDATA",   # lets qa/cold_start.js sign a real initData
 )
 if os.environ.get("QA_HAMYON") == "1":   # payments through qa/fake_hamyon.py on :18102
     os.environ.update(HAMYON_BASE_URL="http://127.0.0.1:18102", HAMYON_SHOP_ID="12", HAMYON_SHOP_KEY="qa-shop-key")

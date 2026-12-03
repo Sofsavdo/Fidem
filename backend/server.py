@@ -13,7 +13,9 @@ from starlette.middleware.cors import CORSMiddleware
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+from logging_setup import configure as _configure_logging  # noqa: E402
+
+_configure_logging()
 log = logging.getLogger("fidem")
 # httpx logs every request URL at INFO - for Telegram that URL contains the
 # bot token (".../bot<TOKEN>/sendMessage"), which would end up in the hosting
