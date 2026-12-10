@@ -405,6 +405,22 @@ async def _snapshot_daily_stats() -> None:
     })
 
 
+async def _cleanup_feed_memory() -> None:
+    """Keep the feed-variety bookkeeping (feed_rank.py / picks_r.py) bounded:
+    forget views older than 60 days (people who were passed on keep their
+    30-day hide), yesterday-minus counters, old picks and old exposure keys."""
+    now = now_utc()
+    await db.feed_seen.delete_many({
+        "last_shown_at": {"$lt": iso(now - timedelta(days=60))},
+        "$or": [{"passed": {"$ne": True}}, {"passed_at": {"$lt": iso(now - timedelta(days=30))}}],
+    })
+    local = now + timedelta(hours=5)
+    await db.pick_counts.delete_many({"date": {"$lt": (local - timedelta(days=2)).date().isoformat()}})
+    await db.daily_picks.delete_many({"date": {"$lt": (local - timedelta(days=45)).date().isoformat()}})
+    old_day = (now - timedelta(days=8)).date().isoformat()
+    await db.users.update_many({f"feed_exp.{old_day}": {"$exists": True}}, {"$unset": {f"feed_exp.{old_day}": ""}})
+
+
 async def _run_pass() -> None:
     await _plan_reminders()
     await _plan_expiry()
@@ -415,6 +431,7 @@ async def _run_pass() -> None:
     await _referral_awareness_nudge()
     await _admin_daily_digest()
     await _cleanup_telegram_updates()
+    await _cleanup_feed_memory()
     await _snapshot_daily_stats()
 
 

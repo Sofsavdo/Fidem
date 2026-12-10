@@ -975,7 +975,6 @@ const dict = {
     // Premium / monetization sections
     premium_section_plans: "Obuna tariflari",
     premium_section_balance: "Ichki balans (sovg'a, boost, AI)",
-    premium_section_balance_hint: "Faqat FIDEM ichida sarflanadi.",
     premium_section_plans_desc: "Oylik obuna — cheksiz yozishish va barcha imkoniyatlar.",
     premium_section_balance_hint: "Ichki balans — sovg'alar, boost, AI xususiyatlari uchun.",
     premium_section_balance_usage: "Balansdan foydalanib: sovg'alar yuborish, profilni ko'tarish, AI moslashuv.",

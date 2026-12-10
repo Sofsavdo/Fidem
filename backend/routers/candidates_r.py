@@ -928,10 +928,14 @@ async def interested_in_me(uid: str = Depends(get_current_user_id)):
     # Nothing can be bought yet -> nothing is locked (see core.payments_available).
     is_premium = me_doc.get("plan") in WHO_VIEWED_PLANS or not await payments_available()
 
-    saved_rows = await db.saved.find({"target_id": uid}, {"_id": 0}).to_list(500)
-    msg_rows = await db.messages.find({"to_user_id": uid}, {"_id": 0}).to_list(500)
+    # Only the sender ids are needed: distinct() lets the database collapse a
+    # long conversation to one id instead of shipping every message.
+    saved_rows, msg_senders = await asyncio.gather(
+        db.saved.find({"target_id": uid}, {"_id": 0, "owner_id": 1}).to_list(500),
+        db.messages.distinct("from_user_id", {"to_user_id": uid}),
+    )
 
-    user_ids = {r["owner_id"] for r in saved_rows} | {m["from_user_id"] for m in msg_rows}
+    user_ids = {r["owner_id"] for r in saved_rows} | set(msg_senders[:1000])
     user_ids.discard(uid)
     user_ids = list(user_ids)
 
