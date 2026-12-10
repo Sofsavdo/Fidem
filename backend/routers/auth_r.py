@@ -330,7 +330,7 @@ async def auth_telegram(req: TelegramAuthRequest, request: Request):
     if not TELEGRAM_BOT_TOKEN:
         raise HTTPException(503, "Bot token not configured")
     tg_user = validate_telegram_init_data(req.init_data, TELEGRAM_BOT_TOKEN)
-    tg_id = str(tg_user.get("id"))
+    tg_id = str(tg_user.get("id") or "")
     if not tg_id:
         raise HTTPException(400, "No telegram user id")
 

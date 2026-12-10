@@ -91,8 +91,10 @@ async def _dispatch(body: dict) -> None:
         await handle_admin_callback(cb)
         return
 
+    from routers.telegram_r import private_chat_message
+
     msg = body.get("message")
-    if not msg:
+    if not msg or not private_chat_message(msg):
         return
     text = (msg.get("text") or "").strip()
     chat_id = msg["chat"]["id"]

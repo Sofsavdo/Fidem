@@ -265,6 +265,23 @@ async def _handle_start(chat_id: int, tg_user_id: str, text: str) -> None:
     )
 
 
+def private_chat_message(msg: dict) -> bool:
+    """True only for a message typed by a person in their own one-to-one chat.
+
+    FIDEM is a one-to-one bot: the chat id is stored as the user's reachable
+    address (bot_starts.chat_id, used later by the nudge/notification loops) and
+    /stats replies into the chat it came from. Both are only correct when
+    chat.type is "private" and chat.id == from.id. In a group they would send
+    revenue to the whole room and aim later nudges at a group. Fail closed when
+    either field is missing (channel posts have no `from`).
+    """
+    chat = msg.get("chat") or {}
+    sender = msg.get("from") or {}
+    if chat.get("type") != "private" or sender.get("is_bot"):
+        return False
+    return chat.get("id") is not None and chat.get("id") == sender.get("id")
+
+
 async def _dispatch(body: dict) -> None:
     # Admin inline buttons (P2P top-up approve/reject) arrive as
     # callback_query updates, not messages.
@@ -276,7 +293,7 @@ async def _dispatch(body: dict) -> None:
         return
 
     msg = body.get("message")
-    if not msg:
+    if not msg or not private_chat_message(msg):
         return
 
     text = (msg.get("text") or "").strip()

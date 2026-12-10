@@ -85,7 +85,9 @@ async def _tg_call_as(token: str, method: str, **kwargs) -> Optional[httpx.Respo
             r = await _client().post(url, **kwargs)
         return r
     except Exception as e:
-        log.error(f"Telegram {method} failed: {e}")
+        # The token is part of the request URL; some transport errors echo the
+        # URL, and log lines end up in aggregators. Never log it.
+        log.error(f"Telegram {method} failed: {str(e).replace(token, '<token>')}")
         return None
 
 
