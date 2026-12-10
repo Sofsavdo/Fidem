@@ -13,7 +13,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from core import PAID_PLANS, db, get_webapp_url, iso, now_utc, parse_dt, push_notif, mark_telegram_unreachable
+from core import PAID_PLANS, PRICE_CHAT_UNLOCK, db, get_webapp_url, iso, now_utc, parse_dt, push_notif, mark_telegram_unreachable
 from services import send_telegram_message_status
 
 # Between-send pause in the bulk notification loops below. push_notif fires
@@ -344,6 +344,45 @@ async def _referral_awareness_nudge() -> None:
         await asyncio.sleep(SEND_PACING_SECONDS)
 
 
+BALANCE_REMIND_EVERY_DAYS = 14
+
+
+async def _balance_reminder() -> None:
+    """Money already paid in and still unspent is the cheapest sale there is:
+    tell people with enough balance for at least one chat unlock that it is
+    waiting. Daytime in Uzbekistan only, once per BALANCE_REMIND_EVERY_DAYS
+    per person, through push_notif (preferences and the daily marketing cap
+    apply). The stamp is written only when the push actually went out, so a
+    capped person is looked at again on the next pass."""
+    now = now_utc()
+    if not 10 <= (now + timedelta(hours=5)).hour < 21:
+        return
+    cutoff = iso(now - timedelta(days=BALANCE_REMIND_EVERY_DAYS))
+    rows = await db.users.find(
+        {
+            "onboarded": True,
+            "blocked": {"$ne": True},
+            "is_ai": {"$ne": True},
+            "telegram_unreachable": {"$ne": True},
+            "balance": {"$gte": PRICE_CHAT_UNLOCK},
+            "$or": [{"balance_reminder_at": {"$exists": False}}, {"balance_reminder_at": {"$lt": cutoff}}],
+        },
+        {"_id": 0, "id": 1, "balance": 1},
+    ).limit(BATCH).to_list(BATCH)
+    for u in rows:
+        amount = f"{int(u.get('balance') or 0):,}".replace(",", " ")
+        sent = await push_notif(
+            u["id"], "premium",
+            f"💰 Hisobingizda {amount} so'm turibdi.\n\n"
+            "Uni suhbat ochish yoki tarif uchun ishlating — pul sizniki, sarflash esa bir bosishda.",
+            link="/premium?tab=plans",
+            marketing=True,
+        )
+        if sent:
+            await db.users.update_one({"id": u["id"]}, {"$set": {"balance_reminder_at": iso(now)}})
+        await asyncio.sleep(SEND_PACING_SECONDS)
+
+
 async def _admin_daily_digest() -> None:
     """Once per calendar day, push the owner stats (/stats content) to every
     admin's Telegram — signups by hour, actives, pending P2P queue, money."""
@@ -429,6 +468,7 @@ async def _run_pass() -> None:
     await _weekly_digest()
     await _onboarding_nudges()
     await _referral_awareness_nudge()
+    await _balance_reminder()
     await _admin_daily_digest()
     await _cleanup_telegram_updates()
     await _cleanup_feed_memory()
