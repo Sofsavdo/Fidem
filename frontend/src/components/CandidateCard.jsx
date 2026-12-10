@@ -83,37 +83,45 @@ function CandidateCardInner({ c, onSave, onPass, saved }) {
       </Link>
 
       {/* The whole photo is the link to the profile; the footer only holds the
-          three quick actions, spread evenly so they are easy to hit. */}
-      <div className="px-3 py-2.5 flex items-center justify-center gap-4">
+          three quick actions. Two cards sit side by side on a phone (a card
+          is only ~140-160px wide), so the buttons are fixed-size circles
+          (38px, the heart 42px) spread with justify-evenly: they can never
+          be squeezed into ovals and still fit at 320px. */}
+      <div className="px-1.5 py-2.5 flex items-center justify-evenly">
         {onPass && !guest && (
           <button
             data-testid={`candidate-pass-${c.id}`}
             onClick={() => onPass(c)}
-            className="p-2 rounded-full bg-muted text-muted-foreground hover:bg-border transition"
+            className="w-[38px] h-[38px] shrink-0 rounded-full grid place-items-center border border-border bg-card text-muted-foreground shadow-sm transition active:scale-90 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             title={t("pass_candidate")}
             aria-label={t("pass_candidate")}
           >
-            <X className="w-4 h-4" />
+            <X className="w-[18px] h-[18px]" strokeWidth={2.25} />
           </button>
         )}
         <button
           data-testid={`candidate-save-${c.id}`}
           onClick={() => (guest ? askToRegister("like") : onSave?.(c))}
-          className={`p-2 rounded-full transition ${
-            saved ? "bg-primary text-white" : "bg-muted text-foreground hover:bg-border"
+          className={`w-[42px] h-[42px] shrink-0 rounded-full grid place-items-center transition active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+            saved
+              ? "bg-primary text-white shadow-md shadow-primary/30"
+              : "border border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
           }`}
           title={t("like")}
+          aria-label={t("like")}
+          aria-pressed={!!saved}
         >
-          <Heart key={saved ? "on" : "off"} className={`w-4 h-4 ${saved ? "animate-heart-pop" : ""}`} fill={saved ? "currentColor" : "none"} />
+          <Heart key={saved ? "on" : "off"} className={`w-5 h-5 ${saved ? "animate-heart-pop" : ""}`} fill={saved ? "currentColor" : "none"} />
         </button>
         <Link
           to={`/chat/${c.id}`}
           onClick={(e) => { if (guest) { e.preventDefault(); askToRegister("write"); } }}
           data-testid={`candidate-message-${c.id}`}
-          className="p-2 rounded-full bg-secondary text-white hover:bg-secondary/90"
+          className="w-[38px] h-[38px] shrink-0 rounded-full grid place-items-center bg-secondary text-white shadow-md shadow-secondary/30 transition active:scale-90 hover:bg-secondary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary/40"
           title={t("write")}
+          aria-label={t("write")}
         >
-          <MessageCircle className="w-4 h-4" />
+          <MessageCircle className="w-[18px] h-[18px]" />
         </Link>
       </div>
     </div>

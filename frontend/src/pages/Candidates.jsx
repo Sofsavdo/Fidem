@@ -25,7 +25,7 @@ import { track } from "@/lib/analytics";
 // candidate - frequent enough to be seen, rare enough not to feel spammy.
 const PROMO_EVERY = 9;
 
-// Mirrors CandidateCard's exact structure (4:5 image + p-3 footer) so it sits
+// Mirrors CandidateCard's exact structure (4:5 image + ~62px footer) so it sits
 // in the grid at the same size as a real profile - image open, not blurred.
 // kind="plans" pitches the paid tiers; kind="privacy" pitches paid hidden
 // mode ("see without being seen") - the feed alternates between the two.
@@ -67,7 +67,7 @@ function PlanPromoCard({ kind = "plans" }) {
           <p className="text-xs text-white/85 mt-0.5">{hint}</p>
         </div>
       </div>
-      <div className="p-3 flex items-center justify-between gap-2">
+      <div className="px-3 py-2.5 min-h-[62px] flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-primary">{t("plan_choose_cta")} →</span>
         <span className="p-2 rounded-full bg-gold/15 text-gold-dark">{isPrivacy ? <EyeOff className="w-4 h-4" /> : <Crown className="w-4 h-4" />}</span>
       </div>
