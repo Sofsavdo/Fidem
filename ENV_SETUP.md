@@ -97,6 +97,14 @@ REACT_APP_BACKEND_URL=https://fidem-backend-production.up.railway.app
 REACT_APP_ADMIN_TELEGRAM_USERNAME=FidemAppSupport   # "Contact admin" link on the Me page
 ```
 
+Product analytics (PostHog; funnel events are already in the code, they stay off until the key is set):
+```bash
+REACT_APP_POSTHOG_KEY=         # project token (phc_...) from PostHog > Project settings
+REACT_APP_POSTHOG_HOST=        # MUST match the project's region, e.g. https://eu.i.posthog.com (default is the US host)
+```
+Events: signup/onboarding steps, photo, like, chat opened/message sent, paywall seen, plan/premium clicks, transfer opened/paid.
+Build a funnel `onboarding_completed -> like_sent -> chat_opened -> premium_viewed -> pay_transfer_opened -> pay_transfer_paid` to see where payers drop.
+
 Product-focus flags (build-time, all OFF by default; set to `1` to bring one back):
 ```bash
 REACT_APP_FEATURE_RANKINGS=1      # gift leaderboard + "boost your rank"
