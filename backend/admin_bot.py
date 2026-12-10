@@ -198,6 +198,49 @@ async def notify_admins_manual_topup(topup: dict) -> None:
         await send_admin_alert(chat_id, caption, reply_markup=keyboard)
 
 
+async def feed_supply_report() -> dict:
+    """How many people can actually be shown to each side, and why the rest cannot.
+
+    "The app keeps recommending the same 3 women" is, in a small market, often
+    not a ranking problem at all: if only 3 women pass the visibility rules, no
+    algorithm can show a 4th. This counts them with the SAME rules the feed and
+    the daily picks use (routers.picks_r._visible_filter), so the number is the
+    real supply, and splits the missing ones by reason.
+    """
+    from routers.picks_r import _visible_filter
+
+    visible = _visible_filter()
+    recent = iso(now_utc() - timedelta(days=30))
+    out: dict = {}
+    for gender in ("female", "male"):
+        base = {"gender": gender, "onboarded": True, "is_ai": {"$ne": True}, "is_demo": {"$ne": True}}
+        out[gender] = {
+            "onboarded": await db.users.count_documents(base),
+            "visible": await db.users.count_documents({**visible, "gender": gender}),
+            "visible_active_30d": await db.users.count_documents({**visible, "gender": gender, "last_active": {"$gte": recent}}),
+            "no_photo": await db.users.count_documents({**base, "photo_url": {"$not": {"$regex": "/api/files/"}}}),
+            "hidden": await db.users.count_documents({**base, "hidden_profile": True}),
+            "shadow_banned": await db.users.count_documents({**base, "shadow_banned": True}),
+            "blocked": await db.users.count_documents({**base, "blocked": True}),
+        }
+    return out
+
+
+def _supply_lines(rep: dict) -> str:
+    lines = []
+    for gender, label in (("female", "Ayollar"), ("male", "Erkaklar")):
+        r = rep[gender]
+        lines.append(
+            f"{label}: anketali {r['onboarded']} → ko'rinadigan {r['visible']} "
+            f"(30 kunda faol: {r['visible_active_30d']}); yo'qotilgan: rasmsiz {r['no_photo']}, "
+            f"yashirin {r['hidden']}, shadow {r['shadow_banned']}, bloklangan {r['blocked']}"
+        )
+    f = rep["female"]["visible"]
+    if f <= 6:
+        lines.append(f"⚠️ Ko'rinadigan ayollar atigi {f} ta — tavsiya kam bo'lishining sababi shu: algoritm emas, taklif yetishmayapti.")
+    return "\n".join(lines)
+
+
 async def build_stats_text() -> str:
     """Admin /stats: the numbers an owner actually checks from the phone."""
     now = now_utc()
@@ -243,6 +286,7 @@ async def build_stats_text() -> str:
         f"💳 Kutilayotgan P2P so'rovlar: {pending_topups}\n"
         f"💰 Bugungi to'lovlar: {pay_today['n']} ta, {pay_today['total']:,} so'm\n"
         f"🏦 Userlar balansi (majburiyat): {total_balance:,} so'm\n\n"
+        f"🔎 Tavsiya uchun mavjud odamlar (feed/Bugungi tanlov qoidalari bilan):\n{_supply_lines(await feed_supply_report())}\n\n"
         "Buyruqlar: /stats — shu hisobot"
     )
 

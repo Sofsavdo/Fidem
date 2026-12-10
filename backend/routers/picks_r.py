@@ -39,6 +39,8 @@ PICK_REPEAT_DAYS = 30                                        # a pick does not r
 PICK_DAILY_CAP = int(os.environ.get("PICK_DAILY_CAP", "8"))  # most viewers one person can be a pick for, per day
 REGION_BONUS = 8.0
 VERIFIED_BONUS = 4.0
+PICK_MIN_ROTATION_DAYS = 3   # fewer eligible people than 3 days of picks -> widen the age window
+PICK_WIDEN_YEARS = 5
 PICK_JITTER = 6.0      # Gumbel scale, see feed_rank.seeded_gumbel
 
 
@@ -58,16 +60,12 @@ def _visible_filter() -> dict:
     }
 
 
-async def _select_picks(me_doc: dict, day: str) -> list[dict]:
-    from routers.candidates_r import match_for      # lazy: candidates_r is the heavier module
-
-    uid = me_doc["id"]
-    lang = me_doc.get("language", "uz")
-    query: dict = {"id": {"$ne": uid}, **_visible_filter()}
+def _pool_query(me_doc: dict, widen: int = 0) -> dict:
+    query: dict = {"id": {"$ne": me_doc["id"]}, **_visible_filter()}
     if me_doc.get("search_gender"):
         query["gender"] = me_doc["search_gender"]
-    a_lo = me_doc.get("search_age_min", 18)
-    a_hi = me_doc.get("search_age_max", 60)
+    a_lo = max(18, me_doc.get("search_age_min", 18) - widen)
+    a_hi = me_doc.get("search_age_max", 60) + widen
     try:
         today_d = now_utc().date()
         query["birth_date"] = {
@@ -76,10 +74,22 @@ async def _select_picks(me_doc: dict, day: str) -> list[dict]:
         }
     except Exception:
         pass
+    return query
+
+
+async def _fetch_pool(me_doc: dict, widen: int = 0) -> list[dict]:
+    return await db.users.find(_pool_query(me_doc, widen), {"_id": 0, "password_hash": 0}).sort("last_active", -1).limit(PICK_POOL).to_list(PICK_POOL)
+
+
+async def _select_picks(me_doc: dict, day: str) -> list[dict]:
+    from routers.candidates_r import match_for      # lazy: candidates_r is the heavier module
+
+    uid = me_doc["id"]
+    lang = me_doc.get("language", "uz")
 
     since = (now_utc() + timedelta(hours=5) - timedelta(days=PICK_REPEAT_DAYS)).date().isoformat()
     docs, saved_rows, block_rows, seen_rows, past_rows, liked_me_rows = await asyncio.gather(
-        db.users.find(query, {"_id": 0, "password_hash": 0}).sort("last_active", -1).limit(PICK_POOL).to_list(PICK_POOL),
+        _fetch_pool(me_doc),
         db.saved.find({"owner_id": uid}, {"_id": 0, "target_id": 1}).to_list(2000),
         db.blocks.find({"$or": [{"owner_id": uid}, {"target_id": uid}]}, {"_id": 0, "owner_id": 1, "target_id": 1}).to_list(2000),
         db.feed_seen.find({"viewer_id": uid, "passed": True}, {"_id": 0, "target_id": 1}).to_list(2000),
@@ -102,22 +112,38 @@ async def _select_picks(me_doc: dict, day: str) -> list[dict]:
 
     my_region = me_doc.get("region") or ""
     my_gender = me_doc.get("gender")
-    scored = []
-    for d in docs:
-        if d["id"] in excluded:
-            continue
-        # The other side has to be open to someone like me.
-        if d.get("search_gender") and my_gender and d["search_gender"] != my_gender:
-            continue
-        score, _ = match_for(me_doc, d, lang=lang)
-        adj = (
-            score
-            + (REGION_BONUS if my_region and d.get("region") == my_region else 0.0)
-            + (VERIFIED_BONUS if d.get("verified_selfie") else 0.0)
-            + (feed_rank.RECIPROCITY_BONUS if d["id"] in liked_me else 0.0)
-            + feed_rank.seeded_gumbel(uid, d["id"], day, PICK_JITTER)
-        )
-        scored.append((adj, d))
+
+    def _score(pool: list[dict]) -> list[tuple[float, dict]]:
+        out = []
+        for d in pool:
+            if d["id"] in excluded:
+                continue
+            # The other side has to be open to someone like me.
+            if d.get("search_gender") and my_gender and d["search_gender"] != my_gender:
+                continue
+            score, _ = match_for(me_doc, d, lang=lang)
+            adj = (
+                score
+                + (REGION_BONUS if my_region and d.get("region") == my_region else 0.0)
+                + (VERIFIED_BONUS if d.get("verified_selfie") else 0.0)
+                + (feed_rank.RECIPROCITY_BONUS if d["id"] in liked_me else 0.0)
+                + feed_rank.seeded_gumbel(uid, d["id"], day, PICK_JITTER)
+            )
+            out.append((adj, d))
+        return out
+
+    scored = _score(docs)
+    # A small market: too few people inside the viewer's own age window to rotate
+    # through for even a few days ("the same three, for a month"). Widen the
+    # window a little, once, so the section has somebody new to show; their
+    # preferences still decide the order through match_for.
+    if len(scored) < PICKS_PER_DAY * PICK_MIN_ROTATION_DAYS:
+        wider = await _fetch_pool(me_doc, PICK_WIDEN_YEARS)
+        scored = _score(wider)
+        count_rows = await db.pick_counts.find(
+            {"date": day, "candidate_id": {"$in": [d["id"] for d in wider]}}, {"_id": 0, "candidate_id": 1, "n": 1},
+        ).to_list(PICK_POOL)
+        taken_today = {r["candidate_id"]: int(r.get("n", 0) or 0) for r in count_rows}
     scored.sort(key=lambda t: -t[0])
 
     fresh = [d for _, d in scored if d["id"] not in last_picked]

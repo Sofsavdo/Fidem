@@ -334,3 +334,47 @@ def test_interested_list_has_every_sender_once(mdb):
     run(mdb.saved.insert_one({"owner_id": "b", "target_id": "me"}))
     out = run(candidates_r.interested_in_me(uid="me"))
     assert sorted(u["id"] for u in out) == ["a", "b"]
+
+
+def test_supply_report_counts_who_can_be_shown_and_why_not(mdb, monkeypatch):
+    """'Only 3 women, always' is a supply fact before it is a ranking fact: the
+    admin report must count people with the feed's own rules and explain the gap."""
+    import admin_bot
+
+    monkeypatch.setattr(admin_bot, "db", mdb, raising=False)
+    rnd = random.Random(1)
+    docs = [_person(rnd, f"w{i}", "female") for i in range(3)]                       # shown
+    docs += [_person(rnd, "w_nophoto", "female", photo_url="")]                      # no photo
+    docs += [_person(rnd, "w_hidden", "female", hidden_profile=True)]
+    docs += [_person(rnd, "w_shadow", "female", shadow_banned=True)]
+    docs += [_person(rnd, "w_old", "female", last_active=iso(now_utc() - timedelta(days=90)))]  # shown, but dormant
+    docs += [_person(rnd, f"m{i}", "male") for i in range(2)]
+    run(mdb.users.insert_many(docs))
+
+    rep = run(admin_bot.feed_supply_report())
+    f = rep["female"]
+    assert (f["onboarded"], f["visible"], f["visible_active_30d"]) == (7, 4, 3)
+    assert (f["no_photo"], f["hidden"], f["shadow_banned"]) == (1, 1, 1)
+    assert rep["male"]["visible"] == 2
+    assert "taklif yetishmayapti" in admin_bot._supply_lines(rep)           # few women -> says so
+
+
+def test_picks_widen_the_age_window_in_a_small_market(mdb):
+    """A man wants 25-30; only 2 women are in that window, 6 more are 33-35. Without
+    widening, his 'daily picks' are those same 2 forever. With it he rotates."""
+    rnd = random.Random(3)
+    year = now_utc().year
+    me = _person(rnd, "m_me", "male", search_age_min=25, search_age_max=30, birth_date=f"{year - 30}-03-01")
+    inside = [_person(rnd, f"in{i}", "female", birth_date=f"{year - 27}-06-01") for i in range(2)]
+    outside = [_person(rnd, f"out{i}", "female", birth_date=f"{year - 34}-06-01") for i in range(6)]
+    run(mdb.users.insert_many([me] + inside + outside))
+
+    seen = set()
+    for back in range(3):                                   # three consecutive days
+        day = (now_utc() + timedelta(hours=5) - timedelta(days=2 - back)).date().isoformat()
+        run(mdb.daily_picks.delete_many({}))
+        picks = run(picks_r._select_picks(me, day))
+        assert len(picks) == 3
+        seen |= {p["id"] for p in picks}
+        run(mdb.daily_picks.insert_one({"user_id": "m_me", "date": day, "candidate_ids": [p["id"] for p in picks]}))
+    assert len(seen) > 2 and seen & {f"out{i}" for i in range(6)}   # not just the two inside the window
