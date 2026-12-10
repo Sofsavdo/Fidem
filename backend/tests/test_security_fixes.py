@@ -217,6 +217,30 @@ def test_validate_telegram_init_data_accepts_correctly_signed_payload():
     assert user["id"] == 555
 
 
+def _signed_init_data(bot_token: str, **extra) -> str:
+    params = {"user": '{"id": 1, "first_name": "T"}', **extra}
+    dcs = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+    secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    params["hash"] = hmac.new(secret_key, dcs.encode(), hashlib.sha256).hexdigest()
+    from urllib.parse import urlencode
+    return urlencode(params)
+
+
+def test_init_data_rejects_stale_missing_and_future_auth_date():
+    tok = "123456:FAKE-BOT-TOKEN-FOR-TESTS"
+    now = int(time.time())
+    assert auth.validate_telegram_init_data(_signed_init_data(tok, auth_date=str(now - 3600)), tok)["id"] == 1
+    for bad in (
+        _signed_init_data(tok, auth_date=str(now - auth.INITDATA_MAX_AGE - 60)),  # replayed old copy
+        _signed_init_data(tok),                                                     # no auth_date at all
+        _signed_init_data(tok, auth_date="abc"),
+        _signed_init_data(tok, auth_date=str(now + 3600)),                          # from the future
+    ):
+        with pytest.raises(HTTPException) as e:
+            auth.validate_telegram_init_data(bad, tok)
+        assert e.value.status_code == 403
+
+
 def test_validate_telegram_init_data_rejects_tampered_hash():
     from fastapi import HTTPException
     bot_token = "123456:FAKE-BOT-TOKEN-FOR-TESTS"
