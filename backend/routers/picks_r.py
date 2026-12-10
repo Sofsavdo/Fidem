@@ -1,101 +1,165 @@
 """Bugungi tanlov — daily picks: up to 3 best-matching candidates per day.
 
-The selection is computed once per user per calendar day and cached in
-db.daily_picks, so the section is instant on every open and the same three
-people stay "today's picks" all day (stability builds the daily-habit loop;
-recomputing per request would both be slower and feel random).
+The selection is computed once per user per day (Uzbekistan calendar day) and
+cached in db.daily_picks, so the section is instant on every open and the same
+three people stay "today's picks" all day.
+
+What keeps it from showing the same people to everybody every day (it used to
+read the first 120 profiles in database order and rank them deterministically):
+  * the pool is the most recently active people, not the oldest rows;
+  * nobody who was a pick in the last PICK_REPEAT_DAYS days comes back, and
+    nobody the viewer passed on, saved, blocked or was blocked by;
+  * shadow-banned / hidden / AI profiles never appear;
+  * both people's wishes count (the candidate must look for the viewer's gender);
+  * a small per-viewer, per-day jitter and a per-candidate daily cap, so one
+    popular profile does not end up in everyone's three;
+  * the score is the same function the feed and profile use (candidates_r.match_for).
+If the rules leave fewer than three people (a small market), the gap is filled
+with the people picked longest ago rather than showing an empty section.
 """
 from __future__ import annotations
 
 import asyncio
+import os
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends
 
+import feed_rank
 from auth import get_current_user_id
 from core import db, get_user, iso, now_utc, strip_locked_photo, user_public_minimal
-from services import compute_match
 from models import new_id
 
 router = APIRouter(tags=["picks"])
 
 PICKS_PER_DAY = 3
+PICK_POOL = 300                                              # most recently active people considered
+PICK_REPEAT_DAYS = 30                                        # a pick does not return within this window
+PICK_DAILY_CAP = int(os.environ.get("PICK_DAILY_CAP", "8"))  # most viewers one person can be a pick for, per day
+REGION_BONUS = 8.0
+VERIFIED_BONUS = 4.0
+PICK_JITTER = 6.0      # Gumbel scale, see feed_rank.seeded_gumbel
 
 
 async def _empty() -> list:
     return []
 
 
-async def compute_daily_picks(me_doc: dict) -> list[dict]:
-    """Return today's picks for a user (cached per calendar day)."""
-    uid = me_doc["id"]
-    today = now_utc().date().isoformat()
+def _visible_filter() -> dict:
+    return {
+        "onboarded": True,
+        "blocked": {"$ne": True},
+        "hidden_profile": {"$ne": True},
+        "shadow_banned": {"$ne": True},
+        "is_demo": {"$ne": True},
+        "is_ai": {"$ne": True},
+        "photo_url": {"$regex": "/api/files/"},
+    }
 
-    cached = await db.daily_picks.find_one({"user_id": uid, "date": today}, {"_id": 0})
+
+async def _select_picks(me_doc: dict, day: str) -> list[dict]:
+    from routers.candidates_r import match_for      # lazy: candidates_r is the heavier module
+
+    uid = me_doc["id"]
+    lang = me_doc.get("language", "uz")
+    query: dict = {"id": {"$ne": uid}, **_visible_filter()}
+    if me_doc.get("search_gender"):
+        query["gender"] = me_doc["search_gender"]
+    a_lo = me_doc.get("search_age_min", 18)
+    a_hi = me_doc.get("search_age_max", 60)
+    try:
+        today_d = now_utc().date()
+        query["birth_date"] = {
+            "$gte": today_d.replace(year=today_d.year - (a_hi + 1)).isoformat(),
+            "$lte": today_d.replace(year=today_d.year - a_lo).isoformat(),
+        }
+    except Exception:
+        pass
+
+    since = (now_utc() + timedelta(hours=5) - timedelta(days=PICK_REPEAT_DAYS)).date().isoformat()
+    docs, saved_rows, block_rows, seen_rows, past_rows, today_rows = await asyncio.gather(
+        db.users.find(query, {"_id": 0, "password_hash": 0}).sort("last_active", -1).limit(PICK_POOL).to_list(PICK_POOL),
+        db.saved.find({"owner_id": uid}, {"_id": 0, "target_id": 1}).to_list(2000),
+        db.blocks.find({"$or": [{"owner_id": uid}, {"target_id": uid}]}, {"_id": 0, "owner_id": 1, "target_id": 1}).to_list(2000),
+        db.feed_seen.find({"viewer_id": uid, "passed": True}, {"_id": 0, "target_id": 1}).to_list(2000),
+        db.daily_picks.find({"user_id": uid, "date": {"$gte": since}}, {"_id": 0, "candidate_ids": 1, "date": 1}).to_list(100),
+        db.daily_picks.find({"date": day}, {"_id": 0, "candidate_ids": 1}).to_list(20000),
+    )
+    excluded = {r["target_id"] for r in saved_rows} | {r["target_id"] for r in seen_rows}
+    excluded |= {r["target_id"] if r["owner_id"] == uid else r["owner_id"] for r in block_rows}
+    last_picked: dict[str, str] = {}
+    for r in past_rows:
+        for cid in r.get("candidate_ids", []):
+            last_picked[cid] = max(last_picked.get(cid, ""), r.get("date", ""))
+    taken_today: dict[str, int] = {}
+    for r in today_rows:
+        for cid in r.get("candidate_ids", []):
+            taken_today[cid] = taken_today.get(cid, 0) + 1
+
+    my_region = me_doc.get("region") or ""
+    my_gender = me_doc.get("gender")
+    scored = []
+    for d in docs:
+        if d["id"] in excluded:
+            continue
+        # The other side has to be open to someone like me.
+        if d.get("search_gender") and my_gender and d["search_gender"] != my_gender:
+            continue
+        score, _ = match_for(me_doc, d, lang=lang)
+        adj = (
+            score
+            + (REGION_BONUS if my_region and d.get("region") == my_region else 0.0)
+            + (VERIFIED_BONUS if d.get("verified_selfie") else 0.0)
+            + feed_rank.seeded_gumbel(uid, d["id"], day, PICK_JITTER)
+        )
+        scored.append((adj, d))
+    scored.sort(key=lambda t: -t[0])
+
+    fresh = [d for _, d in scored if d["id"] not in last_picked]
+    stale = sorted((d for _, d in scored if d["id"] in last_picked), key=lambda d: last_picked[d["id"]])  # picked longest ago first
+    chosen: list[dict] = []
+    for pool in (fresh, stale):
+        for d in pool:
+            if len(chosen) >= PICKS_PER_DAY:
+                break
+            if taken_today.get(d["id"], 0) >= PICK_DAILY_CAP:
+                continue
+            chosen.append(d)
+    return chosen
+
+
+async def compute_daily_picks(me_doc: dict) -> list[dict]:
+    """Return today's picks for a user (cached per Uzbekistan calendar day)."""
+    from routers.candidates_r import match_for
+
+    uid = me_doc["id"]
+    day = feed_rank.tashkent_day(now_utc())
+    lang = me_doc.get("language", "uz")
+
+    cached = await db.daily_picks.find_one({"user_id": uid, "date": day}, {"_id": 0})
     if cached is not None:
         ids = cached.get("candidate_ids", [])
         if not ids:
             return []
-        # The photo-unlock lookup only needs the cached ids, so run it with the
-        # user fetch instead of after it.
-        docs, unlocks = await asyncio.gather(
-            db.users.find(
-                {"id": {"$in": ids}, "onboarded": True, "blocked": {"$ne": True}, "hidden_profile": {"$ne": True}, "is_demo": {"$ne": True}, "photo_url": {"$regex": "/api/files/"}},
-                {"_id": 0, "password_hash": 0},
-            ).to_list(len(ids)),
-            db.photo_unlocks.find(
-                {"requester_id": uid, "target_id": {"$in": ids}, "approved": True},
-                {"_id": 0, "target_id": 1},
-            ).to_list(50),
+        # Re-check the safety rules on every read: someone picked this morning
+        # may have been hidden, banned or blocked since.
+        docs, unlocks, block_rows = await asyncio.gather(
+            db.users.find({"id": {"$in": ids}, **_visible_filter()}, {"_id": 0, "password_hash": 0}).to_list(len(ids)),
+            db.photo_unlocks.find({"requester_id": uid, "target_id": {"$in": ids}, "approved": True}, {"_id": 0, "target_id": 1}).to_list(50),
+            db.blocks.find({"$or": [{"owner_id": uid, "target_id": {"$in": ids}}, {"target_id": uid, "owner_id": {"$in": ids}}]},
+                           {"_id": 0, "owner_id": 1, "target_id": 1}).to_list(50),
         )
+        blocked = {r["target_id"] if r["owner_id"] == uid else r["owner_id"] for r in block_rows}
         by_id = {d["id"]: d for d in docs}
-        docs = [by_id[i] for i in ids if i in by_id]
+        docs = [by_id[i] for i in ids if i in by_id and i not in blocked]
     else:
-        query: dict = {
-            "id": {"$ne": uid},
-            "onboarded": True,
-            "blocked": {"$ne": True},
-            "hidden_profile": {"$ne": True},
-            "is_demo": {"$ne": True},
-            "is_ai": {"$ne": True},
-            "photo_url": {"$regex": "/api/files/"},
-        }
-        if me_doc.get("search_gender"):
-            query["gender"] = me_doc["search_gender"]
-        a_lo = me_doc.get("search_age_min", 18)
-        a_hi = me_doc.get("search_age_max", 60)
-        try:
-            today_d = now_utc().date()
-            query["birth_date"] = {
-                "$gte": today_d.replace(year=today_d.year - (a_hi + 1)).isoformat(),
-                "$lte": today_d.replace(year=today_d.year - a_lo).isoformat(),
-            }
-        except Exception:
-            pass
-
-        docs, saved_rows = await asyncio.gather(
-            db.users.find(query, {"_id": 0, "password_hash": 0}).limit(120).to_list(120),
-            # Don't re-pitch people the user already saved.
-            db.saved.find({"owner_id": uid}, {"_id": 0, "target_id": 1}).to_list(1000),
-        )
-        saved_ids = {r["target_id"] for r in saved_rows}
-        docs = [d for d in docs if d["id"] not in saved_ids]
-
-        my_region = me_doc.get("region") or ""
-
-        def rank(d):
-            score, _ = compute_match(me_doc, d, lang=me_doc.get("language", "uz"))
-            same_region = bool(my_region) and d.get("region") == my_region
-            return (0 if same_region else 1, -score)
-
-        docs.sort(key=rank)
-        docs = docs[:PICKS_PER_DAY]
-
+        docs = await _select_picks(me_doc, day)
         # Persist the picks and read photo unlocks in the same round trip.
         _, unlocks = await asyncio.gather(
             db.daily_picks.update_one(
-                {"user_id": uid, "date": today},
+                {"user_id": uid, "date": day},
                 {"$setOnInsert": {
-                    "id": new_id(), "user_id": uid, "date": today,
+                    "id": new_id(), "user_id": uid, "date": day,
                     "candidate_ids": [d["id"] for d in docs], "created_at": iso(now_utc()),
                 }},
                 upsert=True,
@@ -114,7 +178,7 @@ async def compute_daily_picks(me_doc: dict) -> list[dict]:
     out = []
     for d in docs:
         pub = user_public_minimal(d)
-        score, _ = compute_match(me_doc, d, lang=me_doc.get("language", "uz"))
+        score, _ = match_for(me_doc, d, lang=lang)
         pub["match_score"] = score
         pub["photo_unlocked"] = d["id"] in unlocked
         out.append(strip_locked_photo(pub))

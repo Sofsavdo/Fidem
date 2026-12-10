@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import CountrySelect from "@/components/CountrySelect";
 import RegionSelect from "@/components/RegionSelect";
 import DistrictSelect from "@/components/DistrictSelect";
-import { useCandidates, useSaved, useToggleSave, useDailyPicks } from "@/hooks/queries";
+import { useCandidates, useSaved, useToggleSave, useDailyPicks, usePassCandidate } from "@/hooks/queries";
 import { photoSrc } from "@/lib/photo";
 import PhotoFill from "@/components/PhotoFill";
 import { MATCH_EVENT } from "@/components/MatchCelebration";
@@ -139,6 +139,12 @@ export default function Candidates() {
   const savedIds = useMemo(() => new Set(savedList.map((x) => x.id)), [savedList]);
 
   const toggleSave = useToggleSave();
+  const passCandidate = usePassCandidate();
+  const onPass = (c) => {
+    tapMedium();
+    passCandidate.mutate(c.id);
+    toast(t("pass_candidate_hint"), { id: "pass" });
+  };
 
   const onSave = (c) => {
     const isSaved = savedIds.has(c.id);
@@ -264,7 +270,7 @@ export default function Candidates() {
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 stagger" data-testid="candidates-grid">
           {items.map((c, idx) => (
             <React.Fragment key={c.id}>
-              <CandidateCard c={c} onSave={onSave} saved={savedIds.has(c.id)} />
+              <CandidateCard c={c} onSave={onSave} onPass={onPass} saved={savedIds.has(c.id)} />
               {!isPaid && (idx + 1) % PROMO_EVERY === 0 && (
                 // Alternate the pitch: plans, then privacy, then plans, ...
                 <PlanPromoCard key={`promo-${idx}`} kind={((idx + 1) / PROMO_EVERY) % 2 === 0 ? "privacy" : "plans"} />

@@ -252,6 +252,7 @@ _SWEEP = (
     "notifications", "compat_unlocks", "compat_reports", "contact_exchanges", "family_requests",
     "daily_picks", "user_locations", "applications", "announcement_views", "success_stories",
     "concierge_orders", "gift_inventory", "verifications", "moderation_events", "referral_usernames",
+    "feed_seen",
 )
 
 

@@ -76,7 +76,7 @@ def test_a_boosted_profile_is_ranked_even_when_more_people_match_than_the_pool_h
     run(mdb.users.insert_one(_u("boosted", last_active=old, boost_until=iso(now_utc() + timedelta(days=1)))))
     resp = Response()
     out = run(candidates_r.candidates(uid="me", limit=30, response=resp))
-    assert out[0]["id"] == "boosted"            # the last one in database order still reaches the top
+    assert "boosted" in [c["id"] for c in out[:2]]   # the last one in database order still gets a top slot
     assert len(out) == 5 and resp.headers["X-Total-Count"] == "5+"
 
 

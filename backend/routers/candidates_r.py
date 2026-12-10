@@ -7,6 +7,9 @@ from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pymongo import UpdateOne
+
+import feed_rank
 
 from auth import get_current_user_id
 from guest import require_onboarded
@@ -105,6 +108,15 @@ def compute_ai_match(viewer: dict, candidate: dict, lang: str = "uz") -> tuple[i
     return final_score, final_reasons[:8]  # Return top 8 reasons
 
 
+def match_for(viewer: dict, candidate: dict, lang: str = "uz") -> tuple[int, list[str]]:
+    """The one place that decides which formula a viewer sees. Feed, profile
+    and daily picks all call this, so the same pair never shows two different
+    percentages."""
+    if viewer.get("plan") in ("premium", "vip"):
+        return compute_ai_match(viewer, candidate, lang=lang)
+    return compute_match(viewer, candidate, lang=lang)
+
+
 def candidate_can_message(target: dict, sender: dict) -> bool:
     f = target.get("message_filters") or {}
     if not f:
@@ -200,18 +212,24 @@ async def candidates(
     # were previously recorded but not applied to the feed at all.
     # Three independent lookups -> one round trip. (The user query below
     # depends on the block list, so these must finish before it.)
-    block_rows, photo_unlocks, my_loc = await asyncio.gather(
+    block_rows, photo_unlocks, my_loc, seen_rows = await asyncio.gather(
         db.blocks.find(
             {"$or": [{"owner_id": uid}, {"target_id": uid}]},
             {"_id": 0, "owner_id": 1, "target_id": 1},
         ).to_list(2000),
         db.photo_unlocks.find({"requester_id": uid, "approved": True}, {"_id": 0}).to_list(2000),
         db.user_locations.find_one({"user_id": uid}, {"_id": 0, "geo_point": 1}),
+        db.feed_seen.find({"viewer_id": uid}, {"_id": 0}).to_list(3000),
     )
     blocked_ids = {r["target_id"] if r["owner_id"] == uid else r["owner_id"] for r in block_rows}
+    # What this viewer already saw (and how often) and who they passed on.
+    pass_cutoff = iso(now_utc() - timedelta(days=feed_rank.PASS_HIDE_DAYS))
+    seen_by_id = {r["target_id"]: r for r in seen_rows}
+    passed_ids = {r["target_id"] for r in seen_rows if r.get("passed") and (r.get("passed_at") or "") >= pass_cutoff}
+    hidden_ids = blocked_ids | passed_ids
     id_filter: dict = {"$ne": uid}
-    if blocked_ids:
-        id_filter["$nin"] = list(blocked_ids)
+    if hidden_ids:
+        id_filter["$nin"] = list(hidden_ids)
     # shadow_banned is an admin-only moderation flag, distinct from the
     # user's own hidden_profile toggle — the user is never told they've
     # stopped appearing.
@@ -306,13 +324,10 @@ async def candidates(
         if max_distance_km is not None and (dist_km is None or dist_km > max_distance_km):
             continue
 
-        # Use AI match calculation for premium users
         if guest:
             score, reasons = None, []   # no profile yet to match against
-        elif me_doc.get("plan") in ("premium", "vip"):
-            score, reasons = compute_ai_match(me_doc, d, lang=match_lang)
         else:
-            score, reasons = compute_match(me_doc, d, lang=match_lang)
+            score, reasons = match_for(me_doc, d, lang=match_lang)
 
         pub = user_public_minimal(d)
         pub["match_score"] = score
@@ -330,36 +345,47 @@ async def candidates(
     docs_by_id = {dd["id"]: dd for dd in docs}
 
     if sort == "match":
-        # Default feed order, in strict priority tiers:
-        #   1. Boosted profiles — boost buys the very top, above everything.
-        #   2. The viewer's own region (a Farg'ona user sees Farg'ona people
-        #      first) — explicit region/travel filters upstream still win
-        #      because they narrow the query itself.
-        #   3. Match score, with a freshness bonus so brand-new profiles get
-        #      early visibility (+15 first 3 days, +8 first week).
-        #   4. Profile completeness as the tie-breaker.
+        # Default feed order:
+        #   1. The viewer's own region first (a Farg'ona user sees Farg'ona
+        #      people first); explicit region/travel filters still narrow the
+        #      query itself.
+        #   2. Merit: two-way match score + small freshness/trust bonuses
+        #      (the same for everybody, so deliberately modest) + a per-viewer,
+        #      per-day jitter, minus a penalty for profiles shown to everyone
+        #      all the time and for ones this viewer already saw repeatedly.
+        #   3. Completeness as the tie-breaker.
+        #   Boosted profiles do NOT jump the whole list: they get a bounded
+        #   share of slots (feed_rank.merge_boost_slots), picked by the same
+        #   merit order, so different viewers see different boosted people.
         now_iso = iso(now_utc())
+        today_d = now_utc().date()
+        day = today_d.isoformat()
         my_region = me_doc.get("region") or ""
         fresh_3d = iso(now_utc() - timedelta(days=3))
         fresh_7d = iso(now_utc() - timedelta(days=7))
+        exposures = {d["id"]: feed_rank.recent_exposure(d, today_d) for d in docs}
+        med_exposure = feed_rank.median(list(exposures.values()))
 
-        def _rank(x):
+        def _merit(x):
             d = docs_by_id.get(x["id"], {})
-            boosted = d.get("boost_until", "") > now_iso
             same_region = bool(my_region) and d.get("region", "") == my_region
             created = d.get("created_at", "")
-            fresh_bonus = 15 if created >= fresh_3d else (8 if created >= fresh_7d else 0)
-            # Trust first: verified people rise in the feed, which is also the
-            # reason to get verified (the main edge over sovchi channels).
-            trust_bonus = (10 if d.get("verified_selfie") else 0) + (5 if d.get("photo_verified") else 0)
-            return (
-                0 if boosted else 1,
-                0 if same_region else 1,
-                -((x.get("match_score") or 0) + fresh_bonus + trust_bonus),
-                -x.get("completeness", 0),
+            fresh_bonus = 6 if created >= fresh_3d else (3 if created >= fresh_7d else 0)
+            # Trust helps (the edge over sovchi channels) without deciding the order.
+            trust_bonus = (4 if d.get("verified_selfie") else 0) + (2 if d.get("photo_verified") else 0)
+            seen = seen_by_id.get(x["id"]) or {}
+            adj = (
+                (x.get("match_score") or 0) + fresh_bonus + trust_bonus
+                + feed_rank.seeded_gumbel(uid, x["id"], day)
+                - feed_rank.exposure_penalty(exposures.get(x["id"], 0), med_exposure)
+                - feed_rank.seen_penalty(int(seen.get("count", 0) or 0))
             )
+            return (0 if same_region else 1, -adj, -x.get("completeness", 0))
 
-        enriched.sort(key=_rank)
+        enriched.sort(key=_merit)
+        boosted_list = [x for x in enriched if feed_rank.is_boosted(docs_by_id.get(x["id"], {}), now_iso)]
+        if boosted_list:
+            enriched = feed_rank.merge_boost_slots(enriched, boosted_list, key=lambda x: x["id"])
 
     elif sort == "active":
         enriched.sort(key=lambda x: (not x.get("online", False), x.get("last_active", "")), reverse=False)
@@ -398,7 +424,44 @@ async def candidates(
     except Exception:
         pass
 
+    if result and not guest:
+        # Remember what was shown (once per hour per person) so the next
+        # visit rotates instead of repeating, and so exposure is shared out.
+        _spawn_bg(_record_feed_impressions(uid, [x["id"] for x in result], seen_by_id))
+
     return result
+
+
+async def _record_feed_impressions(uid: str, ids: list[str], seen_by_id: dict) -> None:
+    now = now_utc()
+    recent = iso(now - timedelta(hours=1))
+    fresh = [i for i in ids if ((seen_by_id.get(i) or {}).get("last_shown_at") or "") < recent]
+    if not fresh:
+        return
+    ops = [
+        UpdateOne(
+            {"viewer_id": uid, "target_id": i},
+            {"$inc": {"count": 1}, "$set": {"last_shown_at": iso(now)}, "$setOnInsert": {"id": new_id()}},
+            upsert=True,
+        )
+        for i in fresh
+    ]
+    await db.feed_seen.bulk_write(ops, ordered=False)
+    await db.users.update_many({"id": {"$in": fresh}}, {"$inc": {feed_rank.exposure_key(now.date().isoformat()): 1}})
+
+
+@router.post("/candidates/{target_id}/pass")
+async def pass_candidate(target_id: str, uid: str = Depends(require_onboarded)):
+    """"Not for me": hide this profile from the feed and daily picks for
+    PASS_HIDE_DAYS days. Also a clean negative signal for future ranking."""
+    if target_id == uid:
+        raise HTTPException(400, "Cannot pass self")
+    await db.feed_seen.update_one(
+        {"viewer_id": uid, "target_id": target_id},
+        {"$set": {"passed": True, "passed_at": iso(now_utc())}, "$setOnInsert": {"id": new_id(), "count": 0}},
+        upsert=True,
+    )
+    return {"ok": True}
 
 
 _BG_TASKS: set = set()
@@ -486,10 +549,8 @@ async def candidate_detail(target_id: str, uid: str = Depends(get_current_user_i
     # Use AI match calculation for premium users in detail view too
     if guest:
         score, reasons = None, []
-    elif me_doc.get("plan") in ("premium", "vip"):
-        score, reasons = compute_ai_match(me_doc, target, lang=match_lang)
     else:
-        score, reasons = compute_match(me_doc, target, lang=match_lang)
+        score, reasons = match_for(me_doc, target, lang=match_lang)
 
     pub = user_public(target)
     pub["match_score"] = score

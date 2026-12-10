@@ -117,10 +117,19 @@ async def _daily_picks_push() -> None:
         if not picks:
             continue
         first = picks[0]
+        others = max(0, len(picks) - 1)
+        # Same wording every day reads as spam: rotate the copy by calendar day.
+        variants = [
+            f"✨ Bugungi tanlov tayyor: {first.get('name', '')} va yana {others} nafar sizga mos nomzod.\n\n"
+            "Birinchi bo'lib yozing — imkoniyatni boy bermang!",
+            f"💫 Bugun sizga {len(picks)} ta yangi nomzod tanladik — {first.get('name', '')} {first.get('match_score', '')}% mos.\n\n"
+            "Ko'rib chiqing, yoqqanini belgilang.",
+            f"👀 Yangi tanlov: {first.get('name', '')} {first.get('region', '')}dan{' va yana ' + str(others) + ' kishi' if others else ''}.\n\n"
+            "Profillarni ochib ko'ring.",
+        ]
         await push_notif(
             u["id"], "match",
-            f"✨ Bugungi tanlov tayyor: {first.get('name', '')} va yana {max(0, len(picks) - 1)} nafar sizga mos nomzod.\n\n"
-            "Birinchi bo'lib yozing — imkoniyatni boy bermang!",
+            variants[int(today.replace("-", "")) % len(variants)],
             link="/",
             marketing=True,
         )

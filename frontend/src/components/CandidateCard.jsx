@@ -1,7 +1,7 @@
 import React, { memo, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Heart, MessageCircle, Lock, MapPin, BadgeCheck } from "lucide-react";
+import { Heart, MessageCircle, Lock, MapPin, BadgeCheck, X } from "lucide-react";
 import { MatchBadge, OnlineDot } from "@/components/Badges";
 import { useApp } from "@/contexts/AppContext";
 import { QK } from "@/hooks/queries";
@@ -10,7 +10,7 @@ import { photoSrc } from "@/lib/photo";
 import PhotoFill from "@/components/PhotoFill";
 import { askToRegister, isGuest } from "@/lib/guest";
 
-function CandidateCardInner({ c, onSave, saved }) {
+function CandidateCardInner({ c, onSave, onPass, saved }) {
   const { t, user } = useApp();
   const queryClient = useQueryClient();
   const photoUrl = photoSrc(c.photo_url);
@@ -91,6 +91,17 @@ function CandidateCardInner({ c, onSave, saved }) {
           {t("open_profile")} →
         </Link>
         <div className="flex items-center gap-1.5">
+          {onPass && !guest && (
+            <button
+              data-testid={`candidate-pass-${c.id}`}
+              onClick={() => onPass(c)}
+              className="p-2 rounded-full bg-muted text-muted-foreground hover:bg-border transition"
+              title={t("pass_candidate")}
+              aria-label={t("pass_candidate")}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
           <button
             data-testid={`candidate-save-${c.id}`}
             onClick={() => (guest ? askToRegister("like") : onSave?.(c))}
