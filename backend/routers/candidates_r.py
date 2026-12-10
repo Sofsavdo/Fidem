@@ -212,7 +212,7 @@ async def candidates(
     # were previously recorded but not applied to the feed at all.
     # Three independent lookups -> one round trip. (The user query below
     # depends on the block list, so these must finish before it.)
-    block_rows, photo_unlocks, my_loc, seen_rows = await asyncio.gather(
+    block_rows, photo_unlocks, my_loc, seen_rows, liked_me_rows = await asyncio.gather(
         db.blocks.find(
             {"$or": [{"owner_id": uid}, {"target_id": uid}]},
             {"_id": 0, "owner_id": 1, "target_id": 1},
@@ -220,7 +220,9 @@ async def candidates(
         db.photo_unlocks.find({"requester_id": uid, "approved": True}, {"_id": 0}).to_list(2000),
         db.user_locations.find_one({"user_id": uid}, {"_id": 0, "geo_point": 1}),
         db.feed_seen.find({"viewer_id": uid}, {"_id": 0}).to_list(3000),
+        db.saved.find({"target_id": uid}, {"_id": 0, "owner_id": 1}).to_list(3000),
     )
+    liked_me = {r["owner_id"] for r in liked_me_rows}
     blocked_ids = {r["target_id"] if r["owner_id"] == uid else r["owner_id"] for r in block_rows}
     # What this viewer already saw (and how often) and who they passed on.
     pass_cutoff = iso(now_utc() - timedelta(days=feed_rank.PASS_HIDE_DAYS))
@@ -379,6 +381,7 @@ async def candidates(
                 + feed_rank.seeded_gumbel(uid, x["id"], day)
                 - feed_rank.exposure_penalty(exposures.get(x["id"], 0), med_exposure)
                 - feed_rank.seen_penalty(int(seen.get("count", 0) or 0))
+                + (feed_rank.RECIPROCITY_BONUS if x["id"] in liked_me else 0.0)
             )
             return (0 if same_region else 1, -adj, -x.get("completeness", 0))
 

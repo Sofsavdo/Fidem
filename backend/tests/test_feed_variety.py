@@ -256,3 +256,29 @@ def test_picks_and_profile_show_the_same_percentage_for_a_premium_viewer(mdb):
     for p in run(picks_r.compute_daily_picks(me_doc)):
         detail = run(candidates_r.candidate_detail(p["id"], uid="me"))
         assert p["match_score"] == detail["match_score"]
+
+
+# ---------- reciprocity ----------
+def test_people_who_liked_me_rise_in_the_feed(mdb):
+    _market(mdb, women=2, men=60, paid_men=0, seed=12)
+    order = [c["id"] for c in run(candidates_r.candidates(uid="f0", limit=60))]
+    fan = order[40]                                           # somebody far down the list
+    run(mdb.saved.insert_one({"owner_id": fan, "target_id": "f0"}))
+    after = [c["id"] for c in run(candidates_r.candidates(uid="f0", limit=60))]
+    assert after.index(fan) < 40
+
+
+def test_people_who_liked_me_are_preferred_as_daily_picks(mdb, monkeypatch):
+    monkeypatch.setattr(picks_r, "PICK_JITTER", 0.0001)      # make the candidates' otherwise identical scores decisive
+    rnd = random.Random(1)
+    same = dict(region="Toshkent", birth_date="1995-05-15", verified_selfie=False, height_cm=178, religion="Islom",
+                education="Oliy", marital_status="single", has_children=False, search_age_min=22, search_age_max=38)
+    me = _person(rnd, "me", "female", **{k: v for k, v in same.items() if k in ("region", "birth_date")})
+    men = [_person(rnd, f"c{i}", "male", **same) for i in range(8)]
+    run(mdb.users.insert_many([me] + men))
+    me_doc = run(mdb.users.find_one({"id": "me"}, {"_id": 0}))
+    before = {p["id"] for p in run(picks_r.compute_daily_picks(me_doc))}
+    fan = next(m["id"] for m in men if m["id"] not in before)       # somebody who would NOT have been picked
+    run(mdb.daily_picks.delete_many({}))
+    run(mdb.saved.insert_one({"owner_id": fan, "target_id": "me"}))
+    assert fan in {p["id"] for p in run(picks_r.compute_daily_picks(me_doc))}
