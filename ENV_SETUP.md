@@ -63,6 +63,9 @@ DAILY_STREAK_ENABLED=0         # 0 disables the daily check-in bonus
 
 ### Optional
 ```bash
+PICK_DAILY_CAP=8               # most people one profile can be a "daily pick" for, per day
+```
+```bash
 SOFSAVDO_INTEGRATION_SECRET=   # must equal the secret configured on the Sofsavdo side
 SOFSAVDO_WEBHOOK_URL=          # defaults to https://api.sofsavdo.com/integrations/fidem/webhook
 SENTRY_DSN=

@@ -430,6 +430,26 @@ export function useMessagesApplications() {
   });
 }
 
+// "Not for me": hide the profile now (optimistically, from the feed and the
+// daily picks) and tell the server so it stays hidden for a month.
+export function usePassCandidate() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (candidateId) => api.post(`/candidates/${candidateId}/pass`).then((r) => r.data),
+    onMutate: async (candidateId) => {
+      queryClient.setQueriesData({ queryKey: ["candidates", "feed"] }, (old) => {
+        if (!old?.pages) return old;
+        return { ...old, pages: old.pages.map((p) => ({ ...p, items: p.items.filter((c) => c.id !== candidateId) })) };
+      });
+      queryClient.setQueryData(QK.dailyPicks, (old) => (Array.isArray(old) ? old.filter((c) => c.id !== candidateId) : old));
+    },
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: ["candidates", "feed"] });
+      queryClient.invalidateQueries({ queryKey: QK.dailyPicks });
+    },
+  });
+}
+
 export function useToggleSave() {
   const queryClient = useQueryClient();
   return useMutation({
