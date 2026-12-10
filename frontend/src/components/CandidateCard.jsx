@@ -82,46 +82,39 @@ function CandidateCardInner({ c, onSave, onPass, saved }) {
         </div>
       </Link>
 
-      <div className="p-3 flex items-center justify-between gap-2">
-        <Link
-          to={`/candidate/${c.id}`}
-          data-testid={`candidate-open-${c.id}`}
-          className="text-xs font-medium text-primary hover:underline"
-        >
-          {t("open_profile")} →
-        </Link>
-        <div className="flex items-center gap-1.5">
-          {onPass && !guest && (
-            <button
-              data-testid={`candidate-pass-${c.id}`}
-              onClick={() => onPass(c)}
-              className="p-2 rounded-full bg-muted text-muted-foreground hover:bg-border transition"
-              title={t("pass_candidate")}
-              aria-label={t("pass_candidate")}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+      {/* The whole photo is the link to the profile; the footer only holds the
+          three quick actions, spread evenly so they are easy to hit. */}
+      <div className="px-3 py-2.5 flex items-center justify-center gap-4">
+        {onPass && !guest && (
           <button
-            data-testid={`candidate-save-${c.id}`}
-            onClick={() => (guest ? askToRegister("like") : onSave?.(c))}
-            className={`p-2 rounded-full transition ${
-              saved ? "bg-primary text-white" : "bg-muted text-foreground hover:bg-border"
-            }`}
-            title={t("like")}
+            data-testid={`candidate-pass-${c.id}`}
+            onClick={() => onPass(c)}
+            className="p-2 rounded-full bg-muted text-muted-foreground hover:bg-border transition"
+            title={t("pass_candidate")}
+            aria-label={t("pass_candidate")}
           >
-            <Heart key={saved ? "on" : "off"} className={`w-4 h-4 ${saved ? "animate-heart-pop" : ""}`} fill={saved ? "currentColor" : "none"} />
+            <X className="w-4 h-4" />
           </button>
-          <Link
-            to={`/chat/${c.id}`}
-            onClick={(e) => { if (guest) { e.preventDefault(); askToRegister("write"); } }}
-            data-testid={`candidate-message-${c.id}`}
-            className="p-2 rounded-full bg-secondary text-white hover:bg-secondary/90"
-            title={t("write")}
-          >
-            <MessageCircle className="w-4 h-4" />
-          </Link>
-        </div>
+        )}
+        <button
+          data-testid={`candidate-save-${c.id}`}
+          onClick={() => (guest ? askToRegister("like") : onSave?.(c))}
+          className={`p-2 rounded-full transition ${
+            saved ? "bg-primary text-white" : "bg-muted text-foreground hover:bg-border"
+          }`}
+          title={t("like")}
+        >
+          <Heart key={saved ? "on" : "off"} className={`w-4 h-4 ${saved ? "animate-heart-pop" : ""}`} fill={saved ? "currentColor" : "none"} />
+        </button>
+        <Link
+          to={`/chat/${c.id}`}
+          onClick={(e) => { if (guest) { e.preventDefault(); askToRegister("write"); } }}
+          data-testid={`candidate-message-${c.id}`}
+          className="p-2 rounded-full bg-secondary text-white hover:bg-secondary/90"
+          title={t("write")}
+        >
+          <MessageCircle className="w-4 h-4" />
+        </Link>
       </div>
     </div>
   );
