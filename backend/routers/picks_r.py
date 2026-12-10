@@ -10,6 +10,7 @@ read the first 120 profiles in database order and rank them deterministically):
   * nobody who was a pick in the last PICK_REPEAT_DAYS days comes back, and
     nobody the viewer passed on, saved, blocked or was blocked by;
   * shadow-banned / hidden / AI profiles never appear;
+  * people who already liked the viewer get a bonus (a like-back becomes a match);
   * both people's wishes count (the candidate must look for the viewer's gender);
   * a small per-viewer, per-day jitter and a per-candidate daily cap, so one
     popular profile does not end up in everyone's three;
@@ -77,14 +78,16 @@ async def _select_picks(me_doc: dict, day: str) -> list[dict]:
         pass
 
     since = (now_utc() + timedelta(hours=5) - timedelta(days=PICK_REPEAT_DAYS)).date().isoformat()
-    docs, saved_rows, block_rows, seen_rows, past_rows, today_rows = await asyncio.gather(
+    docs, saved_rows, block_rows, seen_rows, past_rows, today_rows, liked_me_rows = await asyncio.gather(
         db.users.find(query, {"_id": 0, "password_hash": 0}).sort("last_active", -1).limit(PICK_POOL).to_list(PICK_POOL),
         db.saved.find({"owner_id": uid}, {"_id": 0, "target_id": 1}).to_list(2000),
         db.blocks.find({"$or": [{"owner_id": uid}, {"target_id": uid}]}, {"_id": 0, "owner_id": 1, "target_id": 1}).to_list(2000),
         db.feed_seen.find({"viewer_id": uid, "passed": True}, {"_id": 0, "target_id": 1}).to_list(2000),
         db.daily_picks.find({"user_id": uid, "date": {"$gte": since}}, {"_id": 0, "candidate_ids": 1, "date": 1}).to_list(100),
         db.daily_picks.find({"date": day}, {"_id": 0, "candidate_ids": 1}).to_list(20000),
+        db.saved.find({"target_id": uid}, {"_id": 0, "owner_id": 1}).to_list(2000),
     )
+    liked_me = {r["owner_id"] for r in liked_me_rows}
     excluded = {r["target_id"] for r in saved_rows} | {r["target_id"] for r in seen_rows}
     excluded |= {r["target_id"] if r["owner_id"] == uid else r["owner_id"] for r in block_rows}
     last_picked: dict[str, str] = {}
@@ -110,6 +113,7 @@ async def _select_picks(me_doc: dict, day: str) -> list[dict]:
             score
             + (REGION_BONUS if my_region and d.get("region") == my_region else 0.0)
             + (VERIFIED_BONUS if d.get("verified_selfie") else 0.0)
+            + (feed_rank.RECIPROCITY_BONUS if d["id"] in liked_me else 0.0)
             + feed_rank.seeded_gumbel(uid, d["id"], day, PICK_JITTER)
         )
         scored.append((adj, d))

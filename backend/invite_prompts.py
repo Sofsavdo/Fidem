@@ -5,7 +5,7 @@ Bonus (real, immediate, capped), by who invites:
   profile (on top of the 100 so'm balance), up to BONUS_DAYS_CAP days;
 - a woman: Premium is already free for her while the launch promo runs, so
   days of it would be worth nothing. She gets BOOST_DAYS_PER_FRIEND days of
-  profile Boost (her profile stays at the top of the feed), up to
+  profile Boost (her profile gets more feed slots), up to
   BOOST_DAYS_CAP days. Boost promotes a profile, so it only goes to a
   selfie-verified woman whose profile is visible (the same "verification is
   the price" rule as the free Premium), and she is only prompted when it is
@@ -54,11 +54,11 @@ _TEXTS = {
     ),
     ("lifecycle", "boost"): (
         "🎁 Yaqinlaringizni FIDEM'ga taklif qiling: u profilini to'ldirsa — profilingiz +{days} kun "
-        "nomzodlar ro'yxatida tepada turadi (Boost). Premium olsa — to'lovning yarmi ham sizga 👇"
+        "nomzodlar orasida ko'proq ko'rsatiladi (Boost). Premium olsa — to'lovning yarmi ham sizga 👇"
     ),
     ("match", "boost"): (
         "💞 Moslik topildi! Tanishlaringiz ham o'z yarmini shu yerda topsin: u profilini to'ldirsa — "
-        "profilingiz +{days} kun tepada turadi (Boost) 🎁"
+        "profilingiz +{days} kun ko'proq ko'rsatiladi (Boost) 🎁"
     ),
 }
 

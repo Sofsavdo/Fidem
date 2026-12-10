@@ -958,7 +958,7 @@ async def process_completed_payment(uid: str, purpose: str, amount: int, balance
             {"id": uid},
             {"$inc": {"lifetime_contribution": amount, "lifetime_contribution_breakdown.subscription_payments": amount}}
         )
-        await push_notif(uid, "premium", f"Premium tarif faollashtirildi ({duration_label}). Boost ham shuncha muddat aktiv 💎")
+        await push_notif(uid, "premium", f"Premium tarif faollashtirildi ({duration_label}). Profilingiz shuncha muddat nomzodlar orasida ko'proq ko'rsatiladi 💎")
     elif purpose == "standard":
         await db.users.update_one({"id": uid}, {"$set": {"plan": "standard", "plan_until": expiry_iso}})
         # Add to lifetime contribution
@@ -978,7 +978,7 @@ async def process_completed_payment(uid: str, purpose: str, amount: int, balance
             {"id": uid},
             {"$inc": {"lifetime_contribution": amount, "lifetime_contribution_breakdown.subscription_payments": amount}}
         )
-        await push_notif(uid, "premium", f"VIP tarif faollashtirildi ({duration_label}). Boost ham shuncha muddat aktiv 👑")
+        await push_notif(uid, "premium", f"VIP tarif faollashtirildi ({duration_label}). Profilingiz shuncha muddat nomzodlar orasida ko'proq ko'rsatiladi 👑")
     elif purpose == "chat_unlock":
         target_id = target_user_id
         if target_id:

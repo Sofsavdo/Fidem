@@ -34,6 +34,7 @@ SEEN_MAX_PENALTY = 12.0
 BOOST_FIRST_SLOT = 1         # 0-based index of the first boosted card
 BOOST_EVERY = 6              # one boosted card in every 6
 PASS_HIDE_DAYS = 30
+RECIPROCITY_BONUS = 10.0     # someone who already liked the viewer: more likely to become a match
 
 
 def seeded_jitter(viewer_id: str, candidate_id: str, day: str, amplitude: float = JITTER_POINTS) -> float:
