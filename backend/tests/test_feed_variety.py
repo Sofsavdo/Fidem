@@ -282,3 +282,55 @@ def test_people_who_liked_me_are_preferred_as_daily_picks(mdb, monkeypatch):
     run(mdb.daily_picks.delete_many({}))
     run(mdb.saved.insert_one({"owner_id": fan, "target_id": "me"}))
     assert fan in {p["id"] for p in run(picks_r.compute_daily_picks(me_doc))}
+
+
+# ---------- bookkeeping ----------
+def test_daily_cap_uses_counters_and_counts_only_stored_picks(mdb):
+    rnd = random.Random(21)
+    run(mdb.users.insert_many([_person(rnd, "me", "female")] + [_person(rnd, f"c{i}", "male") for i in range(5)]))
+    me = run(mdb.users.find_one({"id": "me"}, {"_id": 0}))
+    picked = [p["id"] for p in run(picks_r.compute_daily_picks(me))]
+    day = feed_rank.tashkent_day(now_utc())
+    counts = {r["candidate_id"]: r["n"] for r in run(mdb.pick_counts.find({"date": day}).to_list(50))}
+    assert counts == {i: 1 for i in picked}
+    run(picks_r.compute_daily_picks(me))                      # cached read: nothing counted twice
+    assert {r["candidate_id"]: r["n"] for r in run(mdb.pick_counts.find({"date": day}).to_list(50))} == counts
+
+
+def test_parallel_requests_show_the_stored_picks(mdb):
+    rnd = random.Random(22)
+    run(mdb.users.insert_many([_person(rnd, "me", "female")] + [_person(rnd, f"c{i}", "male") for i in range(10)]))
+    me = run(mdb.users.find_one({"id": "me"}, {"_id": 0}))
+    day = feed_rank.tashkent_day(now_utc())
+    # another request already stored its picks while this one was selecting
+    run(mdb.daily_picks.insert_one({"id": "p", "user_id": "me", "date": day, "candidate_ids": ["c8", "c9"]}))
+    assert [p["id"] for p in run(picks_r.compute_daily_picks(me))] == ["c8", "c9"]
+
+
+def test_cleanup_forgets_old_bookkeeping_but_keeps_recent_passes(mdb, monkeypatch):
+    import lifecycle
+    monkeypatch.setattr(lifecycle, "db", mdb, raising=False)
+    now = now_utc()
+    old, recent = iso(now - timedelta(days=70)), iso(now - timedelta(days=5))
+    run(mdb.feed_seen.insert_many([
+        {"viewer_id": "a", "target_id": "x", "count": 2, "last_shown_at": old},
+        {"viewer_id": "a", "target_id": "y", "count": 2, "last_shown_at": recent},
+        {"viewer_id": "a", "target_id": "z", "count": 0, "last_shown_at": old, "passed": True, "passed_at": recent},
+    ]))
+    old_day = (now - timedelta(days=8)).date().isoformat()
+    run(mdb.users.insert_one({"id": "u", "feed_exp": {old_day: 9, now.date().isoformat(): 3}}))
+    run(mdb.pick_counts.insert_many([{"date": "2000-01-01", "candidate_id": "u", "n": 1},
+                                     {"date": feed_rank.tashkent_day(now), "candidate_id": "u", "n": 1}]))
+    run(lifecycle._cleanup_feed_memory())
+    assert {r["target_id"] for r in run(mdb.feed_seen.find().to_list(10))} == {"y", "z"}
+    assert run(mdb.users.find_one({"id": "u"}))["feed_exp"] == {now.date().isoformat(): 3}
+    assert run(mdb.pick_counts.count_documents({})) == 1
+
+
+def test_interested_list_has_every_sender_once(mdb):
+    rnd = random.Random(23)
+    run(mdb.users.insert_many([_person(rnd, "me", "female"), _person(rnd, "a", "male"), _person(rnd, "b", "male")]))
+    run(mdb.messages.insert_many([{"id": f"m{i}", "chat_id": "c", "from_user_id": "a", "to_user_id": "me"} for i in range(30)]))
+    run(mdb.saved.insert_one({"owner_id": "b", "target_id": "me"}))
+    out = run(candidates_r.interested_in_me(uid="me"))
+    assert sorted(u["id"] for u in out) == ["a", "b"]

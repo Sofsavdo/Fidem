@@ -174,6 +174,7 @@ async def startup() -> None:
     await db.users.create_index("created_at")
     await db.messages.create_index([("chat_id", 1), ("created_at", 1)])
     await db.saved.create_index([("owner_id", 1), ("target_id", 1)], unique=True)
+    await db.pick_counts.create_index([("date", 1), ("candidate_id", 1)], unique=True, name="ux_pick_counts")
     # What each viewer has already seen / passed on (feed_rank.py).
     await db.feed_seen.create_index([("viewer_id", 1), ("target_id", 1)], unique=True, name="ux_feed_seen")
     await db.profile_views.create_index([("viewer_id", 1), ("target_id", 1)], unique=True)

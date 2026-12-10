@@ -78,13 +78,12 @@ async def _select_picks(me_doc: dict, day: str) -> list[dict]:
         pass
 
     since = (now_utc() + timedelta(hours=5) - timedelta(days=PICK_REPEAT_DAYS)).date().isoformat()
-    docs, saved_rows, block_rows, seen_rows, past_rows, today_rows, liked_me_rows = await asyncio.gather(
+    docs, saved_rows, block_rows, seen_rows, past_rows, liked_me_rows = await asyncio.gather(
         db.users.find(query, {"_id": 0, "password_hash": 0}).sort("last_active", -1).limit(PICK_POOL).to_list(PICK_POOL),
         db.saved.find({"owner_id": uid}, {"_id": 0, "target_id": 1}).to_list(2000),
         db.blocks.find({"$or": [{"owner_id": uid}, {"target_id": uid}]}, {"_id": 0, "owner_id": 1, "target_id": 1}).to_list(2000),
         db.feed_seen.find({"viewer_id": uid, "passed": True}, {"_id": 0, "target_id": 1}).to_list(2000),
         db.daily_picks.find({"user_id": uid, "date": {"$gte": since}}, {"_id": 0, "candidate_ids": 1, "date": 1}).to_list(100),
-        db.daily_picks.find({"date": day}, {"_id": 0, "candidate_ids": 1}).to_list(20000),
         db.saved.find({"target_id": uid}, {"_id": 0, "owner_id": 1}).to_list(2000),
     )
     liked_me = {r["owner_id"] for r in liked_me_rows}
@@ -94,10 +93,12 @@ async def _select_picks(me_doc: dict, day: str) -> list[dict]:
     for r in past_rows:
         for cid in r.get("candidate_ids", []):
             last_picked[cid] = max(last_picked.get(cid, ""), r.get("date", ""))
-    taken_today: dict[str, int] = {}
-    for r in today_rows:
-        for cid in r.get("candidate_ids", []):
-            taken_today[cid] = taken_today.get(cid, 0) + 1
+    # How many viewers each candidate is already a pick for today: a counter
+    # per (day, candidate), not a scan of every viewer's picks.
+    count_rows = await db.pick_counts.find(
+        {"date": day, "candidate_id": {"$in": [d["id"] for d in docs]}}, {"_id": 0, "candidate_id": 1, "n": 1},
+    ).to_list(PICK_POOL)
+    taken_today = {r["candidate_id"]: int(r.get("n", 0) or 0) for r in count_rows}
 
     my_region = me_doc.get("region") or ""
     my_gender = me_doc.get("gender")
@@ -158,21 +159,35 @@ async def compute_daily_picks(me_doc: dict) -> list[dict]:
         docs = [by_id[i] for i in ids if i in by_id and i not in blocked]
     else:
         docs = await _select_picks(me_doc, day)
-        # Persist the picks and read photo unlocks in the same round trip.
-        _, unlocks = await asyncio.gather(
-            db.daily_picks.update_one(
-                {"user_id": uid, "date": day},
-                {"$setOnInsert": {
-                    "id": new_id(), "user_id": uid, "date": day,
-                    "candidate_ids": [d["id"] for d in docs], "created_at": iso(now_utc()),
-                }},
-                upsert=True,
-            ),
-            db.photo_unlocks.find(
-                {"requester_id": uid, "target_id": {"$in": [d["id"] for d in docs]}, "approved": True},
-                {"_id": 0, "target_id": 1},
-            ).to_list(50) if docs else _empty(),
+        res = await db.daily_picks.update_one(
+            {"user_id": uid, "date": day},
+            {"$setOnInsert": {
+                "id": new_id(), "user_id": uid, "date": day,
+                "candidate_ids": [d["id"] for d in docs], "created_at": iso(now_utc()),
+            }},
+            upsert=True,
         )
+        if res.upserted_id is not None:
+            # We stored the picks: count them against each candidate's daily cap.
+            await asyncio.gather(*[
+                db.pick_counts.update_one({"date": day, "candidate_id": d["id"]}, {"$inc": {"n": 1}}, upsert=True)
+                for d in docs
+            ])
+        else:
+            # A parallel request stored its picks first: show those, so the cap
+            # counts and what the user sees agree.
+            stored = await db.daily_picks.find_one({"user_id": uid, "date": day}, {"_id": 0, "candidate_ids": 1}) or {}
+            ids = stored.get("candidate_ids", [])
+            by_id = {d["id"]: d for d in docs}
+            missing = [i for i in ids if i not in by_id]
+            if missing:
+                extra = await db.users.find({"id": {"$in": missing}}, {"_id": 0, "password_hash": 0}).to_list(len(missing))
+                by_id.update({d["id"]: d for d in extra})
+            docs = [by_id[i] for i in ids if i in by_id]
+        unlocks = await db.photo_unlocks.find(
+            {"requester_id": uid, "target_id": {"$in": [d["id"] for d in docs]}, "approved": True},
+            {"_id": 0, "target_id": 1},
+        ).to_list(50) if docs else []
 
     if not docs:
         return []
