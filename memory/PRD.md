@@ -1,5 +1,25 @@
 # FIDEM 1.0 — PRD & Build Log
 
+## Current state (Dec 2026) — read this first
+The sections below are the original build log (kept for history; paths like `/app/backend` are stale).
+
+- **Payments:** Hamyon is the main provider (card transfer with unique amount, md5-signed
+  callbacks, 90 s reconcile loop). If Hamyon is down (`hamyon.is_degraded()`), the manual
+  card-transfer top-up is offered automatically. CLICK is optional. See `ENV_SETUP.md`.
+- **Feed / daily picks** (`backend/feed_rank.py`, `routers/candidates_r.py`, `routers/picks_r.py`):
+  one match formula everywhere; per-viewer/day seeded Gumbel noise, exposure and seen
+  penalties (`feed_seen`, `users.feed_exp.<date>`), boosted profiles limited to ~1 card in 6,
+  people who liked you get a reciprocity bonus, "pass" (X) hides a profile for 30 days,
+  picks are capped per candidate per day (`PICK_DAILY_CAP`, `pick_counts`).
+  Housekeeping runs in `lifecycle._cleanup_feed_memory`.
+- **Women** get Premium free after selfie verification (`apply_women_free`).
+- **Deployment constraint:** single backend replica (in-memory WebSocket manager and rate limiter).
+- **Tests:** `cd backend && pytest` (265 pass). `qa/` has GET/mutation smoke harnesses
+  (`qa_server.py`, `seed.py`, `smoke.py`, `smoke_mut.py`).
+- **Open items:** Telegram Stars policy for digital goods inside Mini Apps; biometric-data
+  localization (legal check); legacy modules (withdrawals, gift shop, rankings, stories,
+  concierge) are candidates for archiving; multi-replica needs Redis.
+
 ## Original Problem Statement
 FIDEM — Telegram Mini App for serious dating, relationships and family-building. Premium matchmaking platform inside Telegram. Tagline: "Sizga mos insonni xavfsiz topishga yordam beramiz."
 
