@@ -38,7 +38,18 @@ ADMIN_BOT_WEBHOOK_SECRET=      # any random string
 ADMIN_TELEGRAM_IDS=            # comma-separated numeric Telegram ids of admins
 ```
 
-### Payments (CLICK)
+### Payments (Hamyon — main)
+```bash
+HAMYON_SHOP_ID=
+HAMYON_SHOP_KEY=
+HAMYON_BASE_URL=https://hamyon-api.uz   # default
+```
+Hamyon pays by card transfer with a unique amount; callbacks are md5-signed and a
+reconcile loop (every ~90 s) syncs pending payments. If Hamyon errors, the app
+automatically offers the manual card-transfer top-up (needs `topup_config.p2p_enabled`
+and a card number set in the admin panel).
+
+### Payments (CLICK — optional)
 ```bash
 CLICK_MERCHANT_ID=54318
 CLICK_SERVICE_ID=92585
@@ -71,6 +82,11 @@ SOFSAVDO_WEBHOOK_URL=          # defaults to https://api.sofsavdo.com/integratio
 SENTRY_DSN=
 PRICE_STANDARD_UZS=34900  PRICE_PREMIUM_UZS=79000  PRICE_VIP_UZS=199000
 ```
+
+### Deployment note: run ONE backend replica
+The WebSocket `ConnectionManager` and the `RateLimiter` live in process memory, so
+scaling the backend to several replicas breaks live chat delivery and rate limits.
+Keep `numReplicas = 1` until these move to Redis.
 
 ## Frontend (`fidem-frontend`)
 
