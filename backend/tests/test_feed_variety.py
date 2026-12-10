@@ -378,3 +378,60 @@ def test_picks_widen_the_age_window_in_a_small_market(mdb):
         seen |= {p["id"] for p in picks}
         run(mdb.daily_picks.insert_one({"user_id": "m_me", "date": day, "candidate_ids": [p["id"] for p in picks]}))
     assert len(seen) > 2 and seen & {f"out{i}" for i in range(6)}   # not just the two inside the window
+
+
+def _balance_reminder_setup(mdb, monkeypatch, hour_utc):
+    import lifecycle
+    from datetime import datetime, timezone
+    monkeypatch.setattr(lifecycle, "db", mdb, raising=False)
+    monkeypatch.setattr(lifecycle, "SEND_PACING_SECONDS", 0)
+    fixed = datetime(2026, 12, 10, hour_utc, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(lifecycle, "now_utc", lambda: fixed)
+    sent = []
+
+    async def fake_push(uid, kind, text, link=None, marketing=False, payload=None):
+        sent.append((uid, text, link, marketing))
+        return True
+
+    monkeypatch.setattr(lifecycle, "push_notif", fake_push)
+    return lifecycle, sent, fixed
+
+
+def test_balance_reminder_goes_to_people_with_unspent_money_once(mdb, monkeypatch):
+    lifecycle, sent, fixed = _balance_reminder_setup(mdb, monkeypatch, hour_utc=8)   # 13:00 in Uzbekistan
+    base = {"onboarded": True}
+    run(mdb.users.insert_many([
+        {"id": "rich", "balance": 121_800, **base},
+        {"id": "poor", "balance": 100, **base},                              # cannot buy even a chat unlock
+        {"id": "none", **base},
+        {"id": "blocked", "balance": 50_000, "blocked": True, **base},
+        {"id": "gone", "balance": 50_000, "telegram_unreachable": True, **base},
+        {"id": "new", "balance": 50_000, "onboarded": False},
+        {"id": "told", "balance": 50_000, "balance_reminder_at": iso(fixed - timedelta(days=3)), **base},
+        {"id": "old", "balance": 50_000, "balance_reminder_at": iso(fixed - timedelta(days=20)), **base},
+    ]))
+    run(lifecycle._balance_reminder())
+    assert sorted(s[0] for s in sent) == ["old", "rich"]
+    assert all(s[3] for s in sent), "a balance nudge is marketing: the daily cap and prefs must apply"
+    assert "121 800" in next(s[1] for s in sent if s[0] == "rich")
+    run(lifecycle._balance_reminder())                                       # stamped: nobody is told twice
+    assert len(sent) == 2
+
+
+def test_balance_reminder_stays_quiet_at_night(mdb, monkeypatch):
+    lifecycle, sent, _ = _balance_reminder_setup(mdb, monkeypatch, hour_utc=20)       # 01:00 in Uzbekistan
+    run(mdb.users.insert_one({"id": "rich", "onboarded": True, "balance": 50_000}))
+    run(lifecycle._balance_reminder())
+    assert sent == []
+
+
+def test_balance_reminder_retries_when_the_daily_cap_blocked_it(mdb, monkeypatch):
+    lifecycle, sent, _ = _balance_reminder_setup(mdb, monkeypatch, hour_utc=8)
+
+    async def capped(*a, **k):
+        return False
+
+    monkeypatch.setattr(lifecycle, "push_notif", capped)
+    run(mdb.users.insert_one({"id": "rich", "onboarded": True, "balance": 50_000}))
+    run(lifecycle._balance_reminder())
+    assert "balance_reminder_at" not in run(mdb.users.find_one({"id": "rich"}))
