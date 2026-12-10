@@ -510,7 +510,7 @@ def test_telegram_start_with_referral_does_not_credit_balance(monkeypatch):
         return None
     monkeypatch.setattr(telegram_r, "send_telegram_message", _noop_send)
 
-    body = {"update_id": 1, "message": {"text": "/start ABC123", "chat": {"id": 1}, "from": {"id": 999}}}
+    body = {"update_id": 1, "message": {"text": "/start ABC123", "chat": {"id": 999, "type": "private"}, "from": {"id": 999}}}
     req = _FakeWebhookRequest(body, secret="test-secret")
     asyncio.run(telegram_r.telegram_webhook(req))
 
@@ -623,7 +623,7 @@ def test_telegram_start_with_sofsavdo_token_records_pending_without_touching_ref
         return None
     monkeypatch.setattr(telegram_r, "send_telegram_message", _noop_send)
 
-    body = {"update_id": 2, "message": {"text": "/start sf_flow123_9999999999_abcdef0123456789", "chat": {"id": 1}, "from": {"id": 999}}}
+    body = {"update_id": 2, "message": {"text": "/start sf_flow123_9999999999_abcdef0123456789", "chat": {"id": 999, "type": "private"}, "from": {"id": 999}}}
     req = _FakeWebhookRequest(body, secret="test-secret")
     asyncio.run(telegram_r.telegram_webhook(req))
 
@@ -809,3 +809,60 @@ def test_login_limit_is_per_account_with_an_ip_flood_guard():
         core.rate_limit_auth(req, "a@x.uz")
     for i in range(50):
         core.rate_limit_auth(req, f"u{i}@x.uz")
+
+
+# ---------- bots only serve a person's own one-to-one chat ----------
+def _msg(text, chat_id=111, chat_type="private", from_id=111, **extra):
+    return {"text": text, "chat": {"id": chat_id, "type": chat_type}, "from": {"id": from_id, **extra}}
+
+
+def test_private_chat_message_screen():
+    from routers.telegram_r import private_chat_message as ok
+
+    assert ok(_msg("/stats"))
+    assert not ok(_msg("/stats", chat_id=-100123, chat_type="supergroup"))   # group: stats would leak to the room
+    assert not ok(_msg("/start", chat_id=-100123, chat_type="group"))        # group: nudges would target the group
+    assert not ok(_msg("/start", chat_id=222))                               # private-typed but not the sender's chat
+    assert not ok(_msg("/start", is_bot=True))                               # bot-to-bot loop
+    assert not ok({"text": "x", "chat": {"id": 5, "type": "channel"}})       # channel post, no `from`
+    assert not ok({"text": "/stats"})                                        # unreadable: fail closed
+
+
+@pytest.mark.parametrize("bot", ["user", "admin"])
+def test_stats_in_a_group_sends_nothing(monkeypatch, bot):
+    import admin_bot
+    from routers import telegram_r, admin_telegram_r
+
+    mod = telegram_r if bot == "user" else admin_telegram_r
+    sent = []
+
+    async def _is_admin(_id):
+        return True
+
+    async def _stats():
+        return "REVENUE"
+
+    async def _send(chat_id, text, **_kw):
+        sent.append((chat_id, text))
+
+    monkeypatch.setattr(admin_bot, "is_admin_tg", _is_admin)
+    monkeypatch.setattr(admin_bot, "build_stats_text", _stats)
+    monkeypatch.setattr(mod, "send_telegram_message" if bot == "user" else "send_admin_bot_message", _send)
+
+    asyncio.run(mod._dispatch({"message": _msg("/stats", chat_id=-100123, chat_type="supergroup")}))
+    assert sent == []                                   # admin typed it in a group: nothing goes to the room
+    asyncio.run(mod._dispatch({"message": _msg("/stats")}))
+    assert sent == [(111, "REVENUE")]                   # same command in the admin's own chat still works
+
+
+def test_tg_call_log_never_contains_bot_token(monkeypatch, caplog):
+    token = "123456:SECRET-TOKEN-VALUE"
+
+    class _Boom:
+        async def post(self, url, **_kw):
+            raise RuntimeError(f"boom while calling {url}")
+
+    monkeypatch.setattr(services, "_client", lambda: _Boom())
+    with caplog.at_level("ERROR"):
+        assert asyncio.run(services._tg_call_as(token, "sendMessage", json={})) is None
+    assert "SECRET-TOKEN-VALUE" not in caplog.text
