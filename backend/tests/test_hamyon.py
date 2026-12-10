@@ -257,3 +257,46 @@ def test_first_paid_is_marked_without_a_referrer(env):
     pay = client.post("/api/payments/create", json={"purpose": "premium", "days": 1}).json()
     _complete(client, pay)
     assert _user(db).get("first_paid_at")
+
+
+def test_hamyon_outage_falls_back_to_manual_transfer(env, monkeypatch):
+    client, db, calls = env
+    hamyon.mark_ok()
+    asyncio.run(db.users.update_one({"id": "u1"}, {"$set": {"balance": 5000}}))
+    asyncio.run(db.settings.insert_one({"id": "topup_config", "p2p_enabled": True, "card_number": "8600123412341234", "card_holder": "A B"}))
+
+    async def down(*a, **kw):
+        raise hamyon.HamyonError("connection: ConnectTimeout")
+
+    monkeypatch.setattr(payments_r, "create_hamyon_payment", down)
+    assert client.get("/api/payments/topup-config").json()["p2p_enabled"] is False     # Hamyon healthy: not offered
+    r = client.post("/api/payments/create", json={"purpose": "premium"})
+    assert r.status_code == 400 and r.json()["detail"] == "click_disabled"
+    assert _user(db)["balance"] == 5000                                                # nothing kept
+    cfg = client.get("/api/payments/topup-config").json()
+    assert cfg["p2p_enabled"] is True and cfg["card_number"] == "8600123412341234"     # now offered
+    hamyon.mark_ok()
+    assert client.get("/api/payments/topup-config").json()["p2p_enabled"] is False
+
+
+def test_busy_amount_is_not_counted_as_an_outage(env, monkeypatch):
+    client, db, calls = env
+    hamyon.mark_ok()
+    hamyon.mark_failure("Bu summa bilan ochiq to'lov mavjud")
+    assert hamyon.is_degraded() is False
+    hamyon.mark_failure("connection: ConnectError")
+    assert hamyon.is_degraded() is True
+    hamyon.mark_ok()
+
+
+def test_provider_error_without_a_manual_card_stays_an_error(env, monkeypatch):
+    client, db, calls = env
+    hamyon.mark_ok()
+
+    async def down(*a, **kw):
+        raise hamyon.HamyonError("connection: ConnectTimeout")
+
+    monkeypatch.setattr(payments_r, "create_hamyon_payment", down)
+    r = client.post("/api/payments/create", json={"purpose": "premium"})
+    assert r.status_code == 502
+    hamyon.mark_ok()

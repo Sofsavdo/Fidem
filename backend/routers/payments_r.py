@@ -38,6 +38,9 @@ from hamyon import (
     create_hamyon_payment,
     hamyon_enabled,
     hamyon_payment_status,
+    is_degraded,
+    mark_failure,
+    mark_ok,
     verify_hamyon_sign,
 )
 from services import CLICK_SECRET_KEY, click_pay_link, verify_click_sign
@@ -91,7 +94,15 @@ async def start_hamyon_payment(doc: dict) -> dict:
         await db.payments.update_one({"id": doc["id"]}, {"$set": {"status": "failed", "error": str(e)[:200]}})
         if doc.get("balance_used", 0) > 0:
             await db.users.update_one({"id": doc["user_id"]}, {"$inc": {"balance": doc["balance_used"]}})
+        mark_failure(str(e))
+        # Hamyon is down but the admin keeps a card for manual transfers: send
+        # the user there ("click_disabled" is the code every screen already
+        # turns into "top up your balance by card transfer") instead of a dead end.
+        cfg = await db.settings.find_one({"id": "topup_config"}) or {}
+        if cfg.get("p2p_enabled") and cfg.get("card_number"):
+            raise HTTPException(400, "click_disabled")
         raise HTTPException(502, "payment_provider_error")
+    mark_ok()
     upd = {
         "hamyon_payment_id": str(res["payment_id"]),
         "hamyon_amount": int(res["amount"]),
@@ -1077,7 +1088,9 @@ async def topup_config(uid: str = Depends(get_current_user_id)):
     # of sending users into a payment flow that cannot complete.
     hamyon_on = hamyon_enabled()
     out = {
-        "p2p_enabled": enabled and not hamyon_on,
+        # The manual card transfer is the main way only without Hamyon; with
+        # Hamyon it appears while Hamyon is failing (see hamyon.mark_failure).
+        "p2p_enabled": enabled and (not hamyon_on or is_degraded()),
         "click_enabled": click_enabled,
         "hamyon_enabled": hamyon_on,
         "payments_available": enabled or click_enabled or hamyon_on,

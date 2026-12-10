@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import logging
 import os
+import time
 
 import httpx
 
@@ -34,6 +35,27 @@ MAX_AMOUNT_BUMPS = 30
 
 class HamyonError(Exception):
     """Hamyon refused the request or could not be reached."""
+
+
+# When Hamyon itself fails (not just "amount busy") we remember it for a few
+# minutes, so the app can offer the manual card transfer instead of a dead end.
+DEGRADED_SECONDS = 300
+_degraded_until = 0.0
+
+
+def mark_failure(err: str) -> None:
+    global _degraded_until
+    if not _is_amount_busy(err):
+        _degraded_until = time.time() + DEGRADED_SECONDS
+
+
+def mark_ok() -> None:
+    global _degraded_until
+    _degraded_until = 0.0
+
+
+def is_degraded() -> bool:
+    return time.time() < _degraded_until
 
 
 def hamyon_enabled() -> bool:
