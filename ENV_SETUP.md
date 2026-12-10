@@ -74,6 +74,7 @@ DAILY_STREAK_ENABLED=0         # 0 disables the daily check-in bonus
 
 ### Optional
 ```bash
+TG_INITDATA_MAX_AGE=86400      # seconds a Telegram Mini App login (initData) stays valid
 PICK_DAILY_CAP=8               # most people one profile can be a "daily pick" for, per day
 ```
 ```bash

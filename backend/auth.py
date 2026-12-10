@@ -43,6 +43,13 @@ def decode_token(token: str) -> dict:
 
 
 # ---- Telegram WebApp initData validation ----
+# initData is signed once, when the Mini App is opened. Without an age limit a
+# copy captured from a log, a screenshot or a proxy logs the holder in for ever
+# (for the admin bot too), so `auth_date` must be recent.
+INITDATA_MAX_AGE = int(os.environ.get("TG_INITDATA_MAX_AGE", str(24 * 3600)))
+_INITDATA_FUTURE_SKEW = 300
+
+
 def validate_telegram_init_data(init_data: str, bot_token: str) -> dict:
     """Validate and parse Telegram WebApp initData. Raises HTTPException on failure."""
     try:
@@ -59,8 +66,15 @@ def validate_telegram_init_data(init_data: str, bot_token: str) -> dict:
     secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     calc_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
 
-    if calc_hash != received_hash:
+    if not hmac.compare_digest(calc_hash, str(received_hash)):
         raise HTTPException(status_code=403, detail="Invalid Telegram hash")
+
+    try:
+        age = time.time() - int(parsed.get("auth_date", ""))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=403, detail="Missing auth_date")
+    if age > INITDATA_MAX_AGE or age < -_INITDATA_FUTURE_SKEW:
+        raise HTTPException(status_code=403, detail="init_data expired")
 
     if "user" not in parsed:
         raise HTTPException(status_code=403, detail="Missing user field")
